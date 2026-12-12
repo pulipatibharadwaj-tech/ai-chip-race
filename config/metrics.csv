@@ -1,0 +1,8 @@
+sec_tag,metric_id,metric_name,priority,description
+RevenueFromContractWithCustomerExcludingAssessedTax,revenue,Revenue,1,Total sales (new accounting standard from 2018)
+Revenues,revenue,Revenue,2,Total sales (name used by NVIDIA)
+SalesRevenueNet,revenue,Revenue,3,Total sales (old name before 2018)
+ResearchAndDevelopmentExpense,rnd,R&D expense,1,Money spent on research and development
+GrossProfit,gross_profit,Gross profit,1,Revenue minus cost of making the products
+OperatingIncomeLoss,operating_income,Operating income,1,Profit from the core business before interest and tax
+NetIncomeLoss,net_income,Net income,1,Final profit after all costs and taxes

@@ -1,0 +1,4 @@
+company_id,company_name,ticker,cik,fiscal_year_end_month,hq_country
+1,NVIDIA,NVDA,1045810,1,USA
+2,Intel,INTC,50863,12,USA
+3,AMD,AMD,2488,12,USA
