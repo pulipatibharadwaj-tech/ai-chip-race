@@ -1,2 +1,217 @@
-# ai-chip-race
-ELT pipeline and BI dashboard: how Nvidia overtook Intel (SEC financials + stock prices)
+# The AI Chip Race: how NVIDIA overtook Intel
+
+An end-to-end **ELT pipeline and Power BI dashboard** that compares **NVIDIA, Intel and AMD from 2015 to 2025**, using official SEC financial filings and daily stock prices.
+
+> ⚠️ **Educational data project, not investment advice.** Past performance does not predict future results.
+
+**Course:** Big Data & Business Intelligence (BST-CS4BD-08), SRH University Leipzig · **Author:** Bharadwaj Pulipati · **Date:** December 2026
+
+---
+
+## 1. Business question
+
+> **To help a private investor decide whether NVIDIA, Intel or AMD is the stronger long-term chip investment, this project compares their revenue growth, R&D efficiency, profit margins and stock performance from 2015 to 2025.**
+
+| | |
+|---|---|
+| **Stakeholder** | A private (retail) investor |
+| **Decision** | Which chip company has been the strongest business and investment |
+| **KPIs** | Revenue growth, R&D intensity, gross / operating / net margin, value of $100 invested |
+| **Dimensions** | Company, calendar year / quarter, day |
+| **Period** | 2015–2025 (calendar years) |
+
+## 2. Key findings
+
+| | NVIDIA | AMD | Intel |
+|---|---|---|---|
+| **$100 invested on 2 Jan 2015 → end of 2025** | **$38,612** | $8,021 | $132 |
+| **Revenue 2025** | **$215.9 bn** | $34.6 bn | $52.9 bn |
+| **Net margin 2025** | **56%** | 13% | −1% (−35% in 2024) |
+| **Gross margin 2015 → 2025** | 56% → **71%** | 27% → 50% | 63% → 35% |
+| **R&D intensity 2025** | 9% | 23% | 26% |
+
+1. **NVIDIA overtook Intel in revenue in 2023–24** and now sells about 4× more.
+2. **Until 2021, AMD kept pace with NVIDIA** on the stock market; NVIDIA broke away with the AI boom from 2023.
+3. **Intel had the best margins in 2015 and the worst in 2025**, a complete reversal.
+4. **Spending on R&D is not enough:** Intel spends the largest share of revenue on R&D (26%) but is not profitable; NVIDIA's R&D ratio fell to 9% because its revenue grew much faster than its R&D.
+
+**Answer for the investor:** over 2015–2025, NVIDIA was clearly the strongest business and investment of the three. The data describes the past only.
+
+## 3. Dashboard
+
+Power BI report with 3 pages: **What happened → Why → Can we trust it?**
+Files: [`dashboard/ai_chip_race.pbix`](dashboard/ai_chip_race.pbix) · PDF export: [`dashboard/ai_chip_race.pdf`](dashboard/ai_chip_race.pdf)
+
+**Page 1, Overview:** growth of $100 (log scale) and the value at the end of 2025
+![Overview](dashboard/dashboard_overview.png)
+
+**Page 2, Business performance:** revenue, net margin, R&D intensity, gross margin
+![Business performance](dashboard/dashboard_business.png)
+
+**Page 3, Data quality:** reconciliation reports and test results
+![Data quality](dashboard/dashboard_quality.png)
+
+## 4. Architecture
+
+```mermaid
+flowchart LR
+    A[SEC EDGAR API<br/>companyfacts JSON] --> B1[(Bronze<br/>raw JSON)]
+    P[Yahoo Finance<br/>via yfinance] --> B2[(Bronze<br/>raw CSV)]
+    C[config/companies.csv<br/>config/metrics.csv] --> S1
+    B1 --> S1[Silver<br/>silver_sec.sql]
+    B2 --> S2[Silver<br/>silver_prices.sql]
+    S1 -. rejected rows .-> Q[(Quarantine<br/>+ reason)]
+    S2 -. rejected rows .-> Q
+    S1 --> G[Gold<br/>gold.sql<br/>star schema + KPIs]
+    S2 --> G
+    C --> G
+    G --> T{19 pytest<br/>tests}
+    G --> BI[Power BI<br/>dashboard]
+```
+
+**ELT:** data is extracted and loaded raw first (bronze), then transformed with **SQL inside DuckDB** (silver, gold). Python only orchestrates.
+
+| Layer | What happens | Output |
+|---|---|---|
+| **Bronze** | Raw data saved exactly as downloaded (never changed) | `data/bronze/sec/*.json`, `data/bronze/prices/*.csv` |
+| **Silver** | Typed, cleaned, deduplicated; bad rows go to quarantine with a reason; quality report | `data/silver/*.parquet`, `data/quarantine/*.csv` |
+| **Gold** | Star schema (dimensions + facts) and KPI tables for the dashboard | `data/gold/*.parquet` + `.csv` |
+
+## 5. Data sources
+
+| | Source | Access | Content |
+|---|---|---|---|
+| **A** | [Yahoo Finance](https://finance.yahoo.com) via the `yfinance` library | Free, no key | Daily prices 2015–2025 (open, high, low, close, adjusted close, volume) |
+| **B** | [SEC EDGAR companyfacts API](https://www.sec.gov/edgar/sec-api-documentation) | Free, no key; User-Agent header required; ≤ 10 requests/s | All financial facts reported in 10-K / 10-Q filings (XBRL) |
+| **C** | `config/companies.csv`, `config/metrics.csv` | Own lookup tables | Company list (ticker, CIK) and mapping of SEC tags to metrics |
+
+## 6. Data model: galaxy schema
+
+Two fact tables share conformed dimensions (`dim_company`, `dim_date`), so revenue and stock prices sit on the same timeline.
+
+![Star schema](dashboard/star_schema.png)
+
+| Table | Grain (one row =) | Rows |
+|---|---|---|
+| `dim_company` | one company | 3 |
+| `dim_date` | one calendar day, 2015–2025 | 4,018 |
+| `dim_metric` | one financial metric | 5 |
+| `fact_financials` | one company × metric × calendar quarter | 660 |
+| `fact_stock_daily` | one company × trading day | 8,298 |
+| `kpi_annual` | one company × year (revenue, margins, R&D intensity) | 33 |
+| `kpi_stock_annual` | one company × year (annual return, value of $100) | 33 |
+
+**Ratios are always calculated as SUM ÷ SUM** (e.g. yearly net income ÷ yearly revenue), never by averaging percentages, because ratios are non-additive.
+
+## 7. Data quality
+
+**SEC silver: every row is accounted for**
+
+| Check | Rows |
+|---|---|
+| Rows in (flattened JSON) | 3,911 |
+| Quarantined (8-K and DEF 14A: not periodic financial reports) | 20 |
+| Excluded (6- and 9-month year-to-date values) | 1,045 |
+| Duplicates removed (same period in several filings; latest filing kept) | 1,677 |
+| Unique quarters reported | 893 |
+| Unique years reported | 276 |
+| Q4 derived (Q4 = year − Q1 − Q2 − Q3) | 166 |
+| **Silver rows out** | **1,059** |
+
+3,911 = 20 + 1,045 + 1,677 + 893 + 276 ✅ · Stock prices: 8,298 in = 8,298 out (0 quarantined, 0 duplicates) ✅
+**Completeness:** 660 of 660 quarterly values present (3 companies × 5 metrics × 44 quarters).
+
+**Issue found and fixed:** a duplicate test found 8 quarters (2009–10) that were reported twice with period dates shifted by one day. The deduplication key was changed from the exact dates to the calendar quarter of the period's midpoint. After the fix: 0 duplicates, and 5 more Q4 values could be derived.
+
+**19 automated tests (pytest), all passing:**
+- **Reconciliation:** rows in = quarantined + excluded + duplicates + kept
+- **Uniqueness:** each table's grain holds (no duplicate keys)
+- **Referential integrity:** every fact row links to a company, a date and a metric
+- **Gold = silver:** total dollar value unchanged by the star schema
+- **Business rules:** revenue > 0, prices > 0, gross margin between 0% and 100%
+
+## 8. Repository structure
+
+```
+ai-chip-race/
+├── config/
+│   ├── companies.csv          # Source C: companies (ticker, SEC CIK)
+│   └── metrics.csv            # SEC tag → metric mapping with priority
+├── src/
+│   ├── extract_sec.py         # Bronze: SEC companyfacts JSON
+│   ├── extract_prices.py      # Bronze: daily prices (yfinance)
+│   ├── transform_sec.py       # Silver: flatten JSON + run silver_sec.sql
+│   ├── transform_prices.py    # Silver: run silver_prices.sql
+│   ├── build_gold.py          # Gold: run gold.sql, export Parquet + CSV
+│   ├── profile_sec.py         # Data profiling used to design the rules
+│   └── check_silver.py        # Investigation script for the duplicate issue
+├── sql/
+│   ├── silver_sec.sql         # 7 cleaning rules for SEC data
+│   ├── silver_prices.sql      # Cleaning rules + daily return
+│   └── gold.sql               # Star schema + KPI tables
+├── tests/
+│   └── test_pipeline.py       # 19 data quality tests
+├── dashboard/                 # Power BI file, PDF export, screenshots
+├── run_pipeline.py            # Runs the whole pipeline in order
+├── requirements.txt
+└── data/                      # Created by the pipeline (not in Git)
+```
+
+## 9. How to run
+
+Requirements: Windows/macOS/Linux, Python 3.14, Power BI Desktop (for the dashboard).
+
+```bash
+git clone https://github.com/pulipatibharadwaj-tech/ai-chip-race.git
+cd ai-chip-race
+py -3.14 -m venv .venv
+.venv\Scripts\activate              # macOS/Linux: source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+1. In `src/extract_sec.py`, put **your own name and email** in the `User-Agent` header (the SEC requires it).
+2. Run the full pipeline (downloads fresh data, then builds silver and gold):
+   ```bash
+   python run_pipeline.py
+   ```
+   To rebuild silver and gold from existing bronze files without downloading: `python run_pipeline.py --skip-extract`
+3. Run the tests:
+   ```bash
+   pytest -v
+   ```
+4. Open `dashboard/ai_chip_race.pbix` in Power BI Desktop. If your project folder is in a different place, update the file paths under **Transform data → Data source settings → Change source**, then **Refresh**.
+
+## 10. Design decisions
+
+| # | Decision | Reason |
+|---|---|---|
+| 1 | **DuckDB + Parquet on one laptop, not Spark** | All data is under 100 MB. A cluster would add overhead without benefit (see the COST paper, McSherry et al. 2015). |
+| 2 | **ELT with SQL files** | Transformations live in versioned SQL that can be read and reviewed; Python only orchestrates. |
+| 3 | **Bronze kept raw and unchanged** | Any rule can be fixed and silver/gold rebuilt without downloading again. |
+| 4 | **Quarantine instead of delete** | Rejected rows are kept with a reason, so every decision can be audited. |
+| 5 | **Calendar quarters from the period midpoint** | NVIDIA's fiscal year ends in January, Intel's and AMD's in December; calendar quarters compare them fairly on one timeline. |
+| 6 | **Galaxy star schema, not one wide table** | Power BI works best with dimensions filtering facts; one company slicer filters every chart. |
+| 7 | **Long `fact_financials` (one row per metric)** | A new metric only needs one line in `metrics.csv`, no schema change. |
+| 8 | **Adjusted close for returns** | Corrects for stock splits (NVIDIA 4:1 in 2021, 10:1 in 2024) and dividends; raw prices would show false crashes. |
+| 9 | **yfinance for prices** | Free and simple; Stooq now requires an API key. |
+
+## 11. Limitations and next steps
+
+- **yfinance is an unofficial API** and may change or rate-limit requests.
+- **SEC tag names change over time**; new tags must be added to `metrics.csv`.
+- Only **3 companies**; the design supports more by adding rows to `companies.csv`.
+- **Calendar quarters** differ slightly from NVIDIA's official fiscal quarters.
+- The Power BI file uses **local file paths** and must be pointed at the user's own folder.
+- **Next steps:** add GitHub developer-activity data (GH Archive) for the CUDA vs ROCm ecosystems; schedule the pipeline (e.g. Airflow); add more companies (TSMC, Qualcomm, Broadcom).
+
+## 12. Privacy and responsible use
+
+All sources are public company data; no personal data is processed. Results are for education only and are **not investment advice**.
+
+## 13. AI use
+
+An AI assistant (Claude) was used as a tutor: to explain concepts, suggest the structure and review code. All code was typed, run, tested and debugged by the author, and all numbers come from the pipeline's own output.
+
+## 14. License
+
+[MIT](LICENSE)
