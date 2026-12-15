@@ -1,6 +1,6 @@
 # The AI Chip Race: how NVIDIA overtook Intel
 
-An end-to-end **ELT pipeline and Power BI dashboard** that compares **NVIDIA, Intel and AMD from 2015 to 2025**, using official SEC financial filings and daily stock prices.
+An end-to-end **cloud ELT pipeline and Power BI dashboard** that compares **NVIDIA, Intel and AMD from 2015 to 2025**, using official SEC financial filings and daily stock prices. Raw data lands in an **AWS S3 data lake**, the SEC documents are stored in **MongoDB Atlas**, and **DuckDB** joins both sources with SQL (**polyglot persistence**).
 
 > ⚠️ **Educational data project, not investment advice.** Past performance does not predict future results.
 
@@ -55,11 +55,13 @@ Files: [`dashboard/ai_chip_race.pbix`](dashboard/ai_chip_race.pbix) · PDF expor
 
 ```mermaid
 flowchart LR
-    A[SEC EDGAR API<br/>companyfacts JSON] --> B1[(Bronze<br/>raw JSON)]
-    P[Yahoo Finance<br/>via yfinance] --> B2[(Bronze<br/>raw CSV)]
+    A[SEC EDGAR API<br/>companyfacts JSON] --> L[Local bronze<br/>data/bronze]
+    P[Yahoo Finance<br/>via yfinance] --> L
+    L -->|upload_bronze.py| S3[(AWS S3 data lake<br/>bronze/sec, bronze/prices)]
+    S3 -->|load_mongo.py| M[(MongoDB Atlas<br/>sec_facts documents)]
+    M -->|PyMongo| S1[Silver<br/>silver_sec.sql]
+    S3 -->|DuckDB httpfs<br/>s3://| S2[Silver<br/>silver_prices.sql]
     C[config/companies.csv<br/>config/metrics.csv] --> S1
-    B1 --> S1[Silver<br/>silver_sec.sql]
-    B2 --> S2[Silver<br/>silver_prices.sql]
     S1 -. rejected rows .-> Q[(Quarantine<br/>+ reason)]
     S2 -. rejected rows .-> Q
     S1 --> G[Gold<br/>gold.sql<br/>star schema + KPIs]
@@ -69,13 +71,25 @@ flowchart LR
     G --> BI[Power BI<br/>dashboard]
 ```
 
-**ELT:** data is extracted and loaded raw first (bronze), then transformed with **SQL inside DuckDB** (silver, gold). Python only orchestrates.
+**ELT:** data is **E**xtracted from the APIs, **L**oaded raw into the cloud (S3 and MongoDB), and only then **T**ransformed with **SQL inside DuckDB** (silver, gold). Python only orchestrates.
 
-| Layer | What happens | Output |
+| Layer | What happens | Where |
 |---|---|---|
-| **Bronze** | Raw data saved exactly as downloaded (never changed) | `data/bronze/sec/*.json`, `data/bronze/prices/*.csv` |
+| **Bronze (landing)** | Raw files saved exactly as downloaded, then uploaded unchanged to the data lake | AWS S3 `s3://ai-chip-race-bronze-bp/bronze/` (6 files) |
+| **Bronze (documents)** | SEC JSON split into one document per company × metric, nested filings kept as-is | MongoDB Atlas `ai_chip_race.sec_facts` (2,138 documents) |
 | **Silver** | Typed, cleaned, deduplicated; bad rows go to quarantine with a reason; quality report | `data/silver/*.parquet`, `data/quarantine/*.csv` |
 | **Gold** | Star schema (dimensions + facts) and KPI tables for the dashboard | `data/gold/*.parquet` + `.csv` |
+
+### Polyglot persistence: why two stores?
+
+| Data | Shape | Store | Why this store |
+|---|---|---|---|
+| Stock prices | Flat table, 8,298 rows | **AWS S3** (CSV) | Cheap, durable object storage; DuckDB reads `s3://` files directly with SQL, so storage and compute are separate |
+| SEC company facts | Deeply nested JSON (company → taxonomy → metric → units → filings) | **MongoDB Atlas** (documents) | A document store keeps the JSON shape without designing tables first (schema-on-read); queries by `ticker` + `metric` use an index |
+
+The two stores are connected in the silver layer through the shared key **`ticker`** (and SEC **CIK** in `config/companies.csv`), and the gold star schema puts both on one conformed `dim_company` / `dim_date` timeline.
+
+**The cloud migration changed no number:** after switching the silver layer from local files to S3 and MongoDB, every reconciliation count stayed identical (SEC 3,911 → 1,059 rows; prices 8,298 → 8,298; gold 660 fact rows) and all 19 tests still pass.
 
 ## 5. Data sources
 
@@ -84,6 +98,8 @@ flowchart LR
 | **A** | [Yahoo Finance](https://finance.yahoo.com) via the `yfinance` library | Free, no key | Daily prices 2015–2025 (open, high, low, close, adjusted close, volume) |
 | **B** | [SEC EDGAR companyfacts API](https://www.sec.gov/edgar/sec-api-documentation) | Free, no key; User-Agent header required; ≤ 10 requests/s | All financial facts reported in 10-K / 10-Q filings (XBRL) |
 | **C** | `config/companies.csv`, `config/metrics.csv` | Own lookup tables | Company list (ticker, CIK) and mapping of SEC tags to metrics |
+
+**Storage services:** AWS S3 (bucket in `eu-north-1`, Stockholm; private, all public access blocked) and MongoDB Atlas (free M0 cluster in `eu-central-1`, Frankfurt; access limited to an IP allow-list).
 
 ## 6. Data model: galaxy schema
 
@@ -140,8 +156,10 @@ ai-chip-race/
 ├── src/
 │   ├── extract_sec.py         # Bronze: SEC companyfacts JSON
 │   ├── extract_prices.py      # Bronze: daily prices (yfinance)
-│   ├── transform_sec.py       # Silver: flatten JSON + run silver_sec.sql
-│   ├── transform_prices.py    # Silver: run silver_prices.sql
+│   ├── upload_bronze.py       # Load: local bronze files -> AWS S3 data lake
+│   ├── load_mongo.py          # Load: SEC JSON from S3 -> MongoDB Atlas
+│   ├── transform_sec.py       # Silver: read MongoDB, flatten + run silver_sec.sql
+│   ├── transform_prices.py    # Silver: read S3 via DuckDB + run silver_prices.sql
 │   ├── build_gold.py          # Gold: run gold.sql, export Parquet + CSV
 │   ├── profile_sec.py         # Data profiling used to design the rules
 │   └── check_silver.py        # Investigation script for the duplicate issue
@@ -154,6 +172,8 @@ ai-chip-race/
 ├── dashboard/                 # Power BI file, PDF export, screenshots
 ├── run_pipeline.py            # Runs the whole pipeline in order
 ├── requirements.txt
+├── .env                       # Your own cloud keys (never in Git)
+├── .gitignore
 └── data/                      # Created by the pipeline (not in Git)
 ```
 
@@ -170,16 +190,26 @@ pip install -r requirements.txt
 ```
 
 1. In `src/extract_sec.py`, put **your own name and email** in the `User-Agent` header (the SEC requires it).
-2. Run the full pipeline (downloads fresh data, then builds silver and gold):
+2. Create your own cloud resources and a `.env` file in the project folder (it is listed in `.gitignore`):
+   - **AWS:** a private S3 bucket and an IAM user with an access key (S3 permissions only)
+   - **MongoDB Atlas:** a free M0 cluster, a database user, and your IP in the Network Access list
+   ```
+   AWS_ACCESS_KEY_ID=...
+   AWS_SECRET_ACCESS_KEY=...
+   AWS_DEFAULT_REGION=eu-north-1
+   S3_BUCKET=your-bucket-name
+   MONGODB_URI=mongodb+srv://user:password@your-cluster.mongodb.net/
+   ```
+3. Run the full pipeline (extract → load to S3 and MongoDB → silver → gold):
    ```bash
    python run_pipeline.py
    ```
-   To rebuild silver and gold from existing bronze files without downloading: `python run_pipeline.py --skip-extract`
-3. Run the tests:
+   To reuse existing local bronze files without downloading again: `python run_pipeline.py --skip-extract` (still reloads S3 and MongoDB, then rebuilds silver and gold)
+4. Run the tests:
    ```bash
    pytest -v
    ```
-4. Open `dashboard/ai_chip_race.pbix` in Power BI Desktop. If your project folder is in a different place, update the file paths under **Transform data → Data source settings → Change source**, then **Refresh**.
+5. Open `dashboard/ai_chip_race.pbix` in Power BI Desktop. If your project folder is in a different place, update the file paths under **Transform data → Data source settings → Change source**, then **Refresh**.
 
 ## 10. Design decisions
 
@@ -194,6 +224,11 @@ pip install -r requirements.txt
 | 7 | **Long `fact_financials` (one row per metric)** | A new metric only needs one line in `metrics.csv`, no schema change. |
 | 8 | **Adjusted close for returns** | Corrects for stock splits (NVIDIA 4:1 in 2021, 10:1 in 2024) and dividends; raw prices would show false crashes. |
 | 9 | **yfinance for prices** | Free and simple; Stooq now requires an API key. |
+| 10 | **AWS S3 as the landing zone** | Raw data is stored once, unchanged and cheaply in the cloud; everything downstream reads from the cloud, not from local copies. |
+| 11 | **MongoDB for the SEC JSON** | Nested JSON fits a document store; the shape is kept as delivered and flattened later in silver (schema-on-read). |
+| 12 | **One MongoDB document per company × metric** | A whole SEC file can be many MB and MongoDB documents are limited to 16 MB; this split also matches the query pattern ("Revenues for NVDA"). |
+| 13 | **Idempotent load steps** | S3 overwrites files with the same key and `load_mongo.py` empties the collection first, so rerunning the pipeline never creates duplicates. |
+| 14 | **Keys in `.env`, never in code** | Credentials are read with `python-dotenv`; DuckDB gets the S3 key through a `SECRET`, so no key is hard-coded or committed. |
 
 ## 11. Limitations and next steps
 
@@ -202,11 +237,13 @@ pip install -r requirements.txt
 - Only **3 companies**; the design supports more by adding rows to `companies.csv`.
 - **Calendar quarters** differ slightly from NVIDIA's official fiscal quarters.
 - The Power BI file uses **local file paths** and must be pointed at the user's own folder.
-- **Next steps:** add GitHub developer-activity data (GH Archive) for the CUDA vs ROCm ecosystems; schedule the pipeline (e.g. Airflow); add more companies (TSMC, Qualcomm, Broadcom).
+- The cloud steps need **your own AWS and MongoDB Atlas accounts**; the free tiers are enough for this data size (a few MB).
+- Silver and gold are still written as **local Parquet files**; a next step would be to write them back to S3 too.
+- **Next steps:** write silver/gold to S3; add GitHub developer-activity data (GH Archive) for the CUDA vs ROCm ecosystems; schedule the pipeline (e.g. Airflow); add more companies (TSMC, Qualcomm, Broadcom).
 
 ## 12. Privacy and responsible use
 
-All sources are public company data; no personal data is processed. Results are for education only and are **not investment advice**.
+All sources are public company data; no personal data is processed. The S3 bucket is private, the MongoDB cluster only accepts allow-listed IP addresses, and all credentials stay in a local `.env` file that is never committed. Results are for education only and are **not investment advice**.
 
 ## 13. AI use
 
