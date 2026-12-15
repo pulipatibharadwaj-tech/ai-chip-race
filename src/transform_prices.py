@@ -1,16 +1,21 @@
 """
 transform_prices.py - SILVER layer for daily stock prices
-Reads the bronze CSV files and cleans them with SQL in DuckDB.
+Reads the bronze CSV files directly from the S3 data lake
+and cleans them with SQL in DuckDB.
 """
+import os
 from pathlib import Path
 
 import duckdb
+from dotenv import load_dotenv
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-BRONZE_DIR = PROJECT_ROOT / "data" / "bronze" / "prices"
 SILVER_DIR = PROJECT_ROOT / "data" / "silver"
 QUARANTINE_DIR = PROJECT_ROOT / "data" / "quarantine"
 SQL_FILE = PROJECT_ROOT / "sql" / "silver_prices.sql"
+
+load_dotenv(PROJECT_ROOT / ".env", override=True)
+BUCKET = os.getenv("S3_BUCKET")
 
 
 def main():
@@ -18,7 +23,19 @@ def main():
     QUARANTINE_DIR.mkdir(parents=True, exist_ok=True)
 
     con = duckdb.connect()
-    bronze_files = (BRONZE_DIR / "prices_*.csv").as_posix()
+
+    # let DuckDB read from S3 (httpfs extension + our AWS key from .env)
+    con.execute("INSTALL httpfs; LOAD httpfs;")
+    con.execute(f"""
+        CREATE OR REPLACE SECRET s3_secret (
+            TYPE s3,
+            KEY_ID '{os.getenv("AWS_ACCESS_KEY_ID")}',
+            SECRET '{os.getenv("AWS_SECRET_ACCESS_KEY")}',
+            REGION '{os.getenv("AWS_DEFAULT_REGION")}'
+        )
+    """)
+
+    bronze_files = f"s3://{BUCKET}/bronze/prices/prices_*.csv"
     con.execute(f"""
         CREATE VIEW raw_prices AS
         SELECT * FROM read_csv('{bronze_files}', all_varchar = true, filename = true)

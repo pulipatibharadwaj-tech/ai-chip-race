@@ -1,28 +1,33 @@
 """
 transform_sec.py - SILVER layer for SEC financials
-Part A: flatten the raw JSON (bronze) into one flat table.
-One row = one number a company reported to the SEC.
+Part A: read the raw SEC facts from MongoDB (document store) and flatten them
+        into one flat table. One row = one number a company reported to the SEC.
+Part B: clean with SQL in DuckDB (sql/silver_sec.sql).
 """
-import json
+import os
 from pathlib import Path
 
 import duckdb
 import pandas as pd
+from dotenv import load_dotenv
+from pymongo import MongoClient
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 CONFIG_DIR = PROJECT_ROOT / "config"
-BRONZE_DIR = PROJECT_ROOT / "data" / "bronze" / "sec"
 SILVER_DIR = PROJECT_ROOT / "data" / "silver"
 
+load_dotenv(PROJECT_ROOT / ".env", override=True)
 
-def flatten_company(json_path, ticker, wanted_tags):
-    data = json.loads(json_path.read_text(encoding="utf-8"))
-    us_gaap = data["facts"]["us-gaap"]
+
+def flatten_company(collection, ticker, wanted_tags):
     rows = []
     for tag in wanted_tags:
-        if tag not in us_gaap:
+        doc = collection.find_one(
+            {"ticker": ticker, "taxonomy": "us-gaap", "metric": tag}
+        )
+        if doc is None:
             continue
-        for fact in us_gaap[tag]["units"].get("USD", []):
+        for fact in doc["units"].get("USD", []):
             rows.append({
                 "ticker": ticker,
                 "sec_tag": tag,
@@ -38,18 +43,18 @@ def flatten_company(json_path, ticker, wanted_tags):
             })
     return rows
 
-
 def main():
     companies = pd.read_csv(CONFIG_DIR / "companies.csv")
     metrics = pd.read_csv(CONFIG_DIR / "metrics.csv")
     wanted_tags = metrics["sec_tag"].tolist()
 
-    # ---------- Part A: flatten JSON into one table ----------
+    # ---------- Part A: read from MongoDB, flatten into one table ----------
+    client = MongoClient(os.getenv("MONGODB_URI"))
+    collection = client["ai_chip_race"]["sec_facts"]
+
     all_rows = []
     for ticker in companies["ticker"]:
-        json_path = BRONZE_DIR / f"companyfacts_{ticker}.json"
-        rows = flatten_company(json_path, ticker, wanted_tags)
-        print(f"{ticker}: {len(rows)} rows")
+        rows = flatten_company(collection, ticker, wanted_tags)
         all_rows.extend(rows)
 
     flat = pd.DataFrame(all_rows)
