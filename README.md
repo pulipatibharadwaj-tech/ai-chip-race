@@ -55,9 +55,8 @@ Files: [`dashboard/ai_chip_race.pbix`](dashboard/ai_chip_race.pbix) · PDF expor
 
 ```mermaid
 flowchart LR
-    A[SEC EDGAR API<br/>companyfacts JSON] --> L[Local bronze<br/>data/bronze]
-    P[Yahoo Finance<br/>via yfinance] --> L
-    L -->|upload_bronze.py| S3[(AWS S3 data lake<br/>bronze/sec, bronze/prices)]
+    A[SEC EDGAR API<br/>companyfacts JSON] -->|extract_sec.py<br/>put_object| S3[(AWS S3 data lake<br/>bronze/sec, bronze/prices)]
+    P[Yahoo Finance<br/>via yfinance] -->|extract_prices.py<br/>put_object| S3
     S3 -->|load_mongo.py| M[(MongoDB Atlas<br/>sec_facts documents)]
     M -->|PyMongo| S1[Silver<br/>silver_sec.sql]
     S3 -->|DuckDB httpfs<br/>s3://| S2[Silver<br/>silver_prices.sql]
@@ -71,11 +70,11 @@ flowchart LR
     G --> BI[Power BI<br/>dashboard]
 ```
 
-**ELT:** data is **E**xtracted from the APIs, **L**oaded raw into the cloud (S3 and MongoDB), and only then **T**ransformed with **SQL inside DuckDB** (silver, gold). Python only orchestrates.
+**ELT:** data is **E**xtracted from the APIs and **L**oaded raw, straight from memory into the cloud (S3, then MongoDB), with no local copy; only then is it **T**ransformed with **SQL inside DuckDB** (silver, gold). Python only orchestrates.
 
 | Layer | What happens | Where |
 |---|---|---|
-| **Bronze (landing)** | Raw files saved exactly as downloaded, then uploaded unchanged to the data lake | AWS S3 `s3://ai-chip-race-bronze-bp/bronze/` (6 files) |
+| **Bronze (landing)** | API responses written unchanged, directly from memory into the data lake (no local file) | AWS S3 `s3://ai-chip-race-bronze-bp/bronze/` (6 files) |
 | **Bronze (documents)** | SEC JSON split into one document per company × metric, nested filings kept as-is | MongoDB Atlas `ai_chip_race.sec_facts` (2,138 documents) |
 | **Silver** | Typed, cleaned, deduplicated; bad rows go to quarantine with a reason; quality report | `data/silver/*.parquet`, `data/quarantine/*.csv` |
 | **Gold** | Star schema (dimensions + facts) and KPI tables for the dashboard | `data/gold/*.parquet` + `.csv` |
@@ -154,9 +153,8 @@ ai-chip-race/
 │   ├── companies.csv          # Source C: companies (ticker, SEC CIK)
 │   └── metrics.csv            # SEC tag → metric mapping with priority
 ├── src/
-│   ├── extract_sec.py         # Bronze: SEC companyfacts JSON
-│   ├── extract_prices.py      # Bronze: daily prices (yfinance)
-│   ├── upload_bronze.py       # Load: local bronze files -> AWS S3 data lake
+│   ├── extract_sec.py         # Bronze: SEC API -> S3 (no local file)
+│   ├── extract_prices.py      # Bronze: yfinance prices -> S3 (no local file)
 │   ├── load_mongo.py          # Load: SEC JSON from S3 -> MongoDB Atlas
 │   ├── transform_sec.py       # Silver: read MongoDB, flatten + run silver_sec.sql
 │   ├── transform_prices.py    # Silver: read S3 via DuckDB + run silver_prices.sql
@@ -200,11 +198,11 @@ pip install -r requirements.txt
    S3_BUCKET=your-bucket-name
    MONGODB_URI=mongodb+srv://user:password@your-cluster.mongodb.net/
    ```
-3. Run the full pipeline (extract → load to S3 and MongoDB → silver → gold):
+3. Run the full pipeline (APIs → S3 → MongoDB → silver → gold):
    ```bash
    python run_pipeline.py
    ```
-   To reuse existing local bronze files without downloading again: `python run_pipeline.py --skip-extract` (still reloads S3 and MongoDB, then rebuilds silver and gold)
+   To reuse the bronze files already in S3 without calling the APIs again: `python run_pipeline.py --skip-extract` (reloads MongoDB from S3, then rebuilds silver and gold)
 4. Run the tests:
    ```bash
    pytest -v
@@ -224,10 +222,10 @@ pip install -r requirements.txt
 | 7 | **Long `fact_financials` (one row per metric)** | A new metric only needs one line in `metrics.csv`, no schema change. |
 | 8 | **Adjusted close for returns** | Corrects for stock splits (NVIDIA 4:1 in 2021, 10:1 in 2024) and dividends; raw prices would show false crashes. |
 | 9 | **yfinance for prices** | Free and simple; Stooq now requires an API key. |
-| 10 | **AWS S3 as the landing zone** | Raw data is stored once, unchanged and cheaply in the cloud; everything downstream reads from the cloud, not from local copies. |
+| 10 | **AWS S3 as the landing zone, no local bronze** | The extract scripts write each API response straight into S3 (`put_object`); raw data exists once, unchanged, in the cloud, and everything downstream reads it from there. |
 | 11 | **MongoDB for the SEC JSON** | Nested JSON fits a document store; the shape is kept as delivered and flattened later in silver (schema-on-read). |
 | 12 | **One MongoDB document per company × metric** | A whole SEC file can be many MB and MongoDB documents are limited to 16 MB; this split also matches the query pattern ("Revenues for NVDA"). |
-| 13 | **Idempotent load steps** | S3 overwrites files with the same key and `load_mongo.py` empties the collection first, so rerunning the pipeline never creates duplicates. |
+| 13 | **Idempotent load steps** | S3 overwrites objects with the same key and `load_mongo.py` empties the collection first, so rerunning the pipeline never creates duplicates. |
 | 14 | **Keys in `.env`, never in code** | Credentials are read with `python-dotenv`; DuckDB gets the S3 key through a `SECRET`, so no key is hard-coded or committed. |
 
 ## 11. Limitations and next steps
@@ -243,7 +241,7 @@ pip install -r requirements.txt
 
 ## 12. Privacy and responsible use
 
-All sources are public company data; no personal data is processed. The S3 bucket is private, the MongoDB cluster only accepts allow-listed IP addresses, and all credentials stay in a local `.env` file that is never committed. Results are for education only and are **not investment advice**.
+All sources are public company data; no personal data is processed. The S3 bucket is private, the MongoDB cluster only accepts allow-listed IP addresses (a new network must be added to the Atlas IP access list), and all credentials stay in a local `.env` file that is never committed. Results are for education only and are **not investment advice**.
 
 ## 13. AI use
 

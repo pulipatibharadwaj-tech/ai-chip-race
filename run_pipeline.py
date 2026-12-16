@@ -18,8 +18,7 @@ EXTRACT_STEPS = [
     "src/extract_prices.py",    # bronze: stock prices
 ]
 LOAD_STEPS = [
-    "src/upload_bronze.py",     # land raw files in S3 (data lake)
-    "src/load_mongo.py",        # S3 SEC JSON -> MongoDB (document store)
+    "src/load_mongo.py",        # extract (SEC + Yahoo -> S3 data lake) -> load (S3 -> MongoDB) -> transform (silver, gold).
 ]
 TRANSFORM_STEPS = [
     "src/transform_sec.py",     # silver: SEC financials
