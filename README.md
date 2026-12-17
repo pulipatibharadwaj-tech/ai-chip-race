@@ -251,8 +251,9 @@ All sources are public company data; no personal data is processed. The S3 bucke
 
 ## 13. AI use
 
-An AI assistant (Claude) was used as a tutor: to explain concepts, suggest the structure and review code. All code was typed, run, tested and debugged by the author, and all numbers come from the pipeline's own output.
+"README, parts of the code were drafted with Claude; I designed the pipeline, ran and debugged it, and reviewed everything."
 
 ## 14. License
+
 
 [MIT](LICENSE)
