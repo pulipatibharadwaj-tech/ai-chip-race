@@ -54,6 +54,7 @@ Files: [`dashboard/ai_chip_race.pbix`](dashboard/ai_chip_race.pbix) · PDF expor
 ## 4. Architecture
 
 ```mermaid
+![Architecture](dashboard/architecture.png)
 flowchart LR
     A[SEC EDGAR API<br/>companyfacts JSON] -->|extract_sec.py<br/>put_object| S3[(AWS S3 data lake<br/>bronze/sec, bronze/prices)]
     P[Yahoo Finance<br/>via yfinance] -->|extract_prices.py<br/>put_object| S3
