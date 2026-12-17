@@ -251,7 +251,7 @@ All sources are public company data; no personal data is processed. The S3 bucke
 
 ## 13. AI use
 
-"README, parts of the code were drafted with Claude; I designed the pipeline, ran and debugged it, and reviewed everything."
+An AI assistant helped draft parts of the code and SQL, this README. I designed the pipeline, set up AWS S3, MongoDB Atlas and Power BI, ran and debugged everything, and reviewed all results.
 
 ## 14. License
 
